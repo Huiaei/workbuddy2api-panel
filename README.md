@@ -336,6 +336,7 @@ WorkBuddy2API 是一个自托管的 **OpenAI 兼容反向代理网关**，将腾
 | 本项目 `sweep/*` 分支（7 条） | #104 后台任务+计费、#213 搜索端点、#237/#238 优惠与试用熔断、#244 临期刷新 | 已全部并入；这些分支**零独有提交** |
 | 本项目 `triage/*` 分支 | 20 条无 PR 覆盖的 issue 的修复（软冷却 reason、到期卡片快照、企业额度解析口径等） | 已全部并入 |
 | 报告者 fork（2026-11-21 批次） | restrict 11140 连坐保护、responses 回放三处缺口、tasklive 实时任务、audio/speech 官方语音端点、narration+toolonly 续写救援 | 见下一小节「2026-11-21 批次：报告者 fork 五条功能线的并入清单」 |
+| 报告者 fork（2026-11-25 批次） | 优惠模型重名标签、续写指令中性化、浏览器完成标记救援、目录降级 WARN 去重、TTS 断流重试回归位 | 见「2026-11-25 批次：模型能力声明修复 + 报告者 fork 六项」 |
 
 > 本分支保留的**唯一**分支是 `main`——它与上游 `main`（`73a7560`）保持完全同步，**只作对照**，不接收修复。所有修复都进 `fix/all-known-issues`（默认分支）。
 
@@ -385,6 +386,37 @@ WorkBuddy2API 是一个自托管的 **OpenAI 兼容反向代理网关**，将腾
 移植时**裁掉**了依赖报告者独有特性的部分（本仓库没有对应上游特性，硬搬会编不过或语义错）：档位输出预算下限（`EnsureMinBudget`/`OutputBudgetFloor`）、starved 救援（`ThinkingSwitchSupported`）、HeadVeto 首帧否决 / 模型回显 / 头部保活、续写层自补截断终态（本 fork 的截断终态在 `upstream.StreamHint`，两层都补会出现两个 `finish_reason` 帧）。另有一处行为差异需知道：救援段的 error 帧原样透传，因此这次请求在统计上会记成流错误（`OutcomeStreamError`）。
 
 **为什么 campaign 与 updater 不并入**：campaign 的活动码硬编码在常量里（对应当期活动，过期即整块失效），且领奖是真实上游写操作，误判会动到账号；updater 与本项目「只本地自建、不发布预编译产物」的发布口径直接冲突（见 BUILD.md），并进来就是一个永远找不到可下载产物的自更新器。
+
+#### 2026-11-25 批次：模型能力声明修复 + 报告者 fork 六项
+
+来源仓库 `misakano7545/workbuddy2api-panel`（报告者 fork），基线 `b1233f0`。与上一批同样**不是 cherry-pick**：按本 fork 的结构重写（其中 browser-complete 一项整文件搬入后做了三处适配），每项都做过「撤掉即变红」的变异核对。
+
+**本 fork 自查修复：`/v1/models` 下发 `modalities`**
+
+下游客户端（实测 magpie）的 live 目录只认 `modalities.input`（其 `internal/catalog/live.go` 先读 `modalities.input/output`，两者都为空才回落 `modalities.input_modalities/output_modalities`），读不到就把模型当纯文本，界面上图片附件直接禁用——用户报的「wb2api 没把模型能力传给下游」就是这个形态（请求链路本身没问题：同一条 `/v1/chat/completions` 带 data URL 图片能正常识别）。现在每条模型都下发：
+
+```json
+{"modalities":{"input":["text","image"],"output":["text"]},
+ "input_modalities":["text","image"],"output_modalities":["text"]}
+```
+
+与既有的 `supports_images` 并存——magpie / OpenRouter 系客户端 / 本仓面板三种口径各认一种，互不覆盖。落点 `internal/server/handler.go` 的 `applyModelInfoFields`（CN 与 global 两个分支共用）。
+
+| 修复 | 来源提交 | 落点 | 说明 |
+|---|---|---|---|
+| 同域同名的优惠模型在列表里补标签（issue #286） | `d221c72` | `internal/server/handler.go` 的 `disambiguatePromoNames` | `hy4-flash-free` 与 `hy4-flash` 都叫「Hy4 flash」，一个 0 分一个 x0.03；只认 name 的客户端两行一样，可能把付费 id 当免费模型发出去。现在重名的优惠条目把标签并进 name |
+| 续写指令中性化 | `f60c68d` | `continue.go` / `narration.go` / `toolonly.go` 的四条 nudge | 出站正文里不再出现网关身份串——那会撞 CN 渠道的渠道指纹校验（`11-128`）。toolonly 的收尾语从「请只回复 DONE」改成「不要输出任何内容，直接结束」（DONE 会被模型写进正文，而那段正文最终被丢弃） |
+| 合成续写加内部标记（仍不暴露项目名） | `2e2358c` | `continue.go` 的 `internalNudgePrefix` / `internalNudgeText` | 续写指令是以 `role=user` 追加的，agent 类客户端模型分辨不出它与真实用户输入（issue #273 实测被当成「用户批准」去改工作区配置）。前缀只写「【内部续写指令·非用户输入】」，不写项目名 |
+| 浏览器完成控制标记不再当正文透传（PR #285） | `6dc02b3` | 新增 `internal/server/browser_complete.go`；`continue.go` 的 `switchBrowserComplete`；`handler.go` 非流式那一侧 | 独立的 `::browser-complete` 标记被当作正文返回时，Codex 会把回合直接判完成、浏览器任务提前结束。现在流式与非流式两条路径都识别它并补发一次真正的续写（每请求一次） |
+| 模型目录降级 WARN 每种只报一次（issue #283） | `392f8ac` | `internal/upstream/global_models.go` 的 `degradedWarnOnce`；`client.go` 两处调用点 | 企业端点永续 500、`/v3/config` 每次接住，目录照常下发，但每轮刷新都重打一行 WARN（4 天 49 次），把真故障淹掉 |
+| TTS 断流换号重试的回归位（issue #277） | `c405254` | `internal/server/audio_retry_test.go` | 第一个号的 SSE 在 delta 中途被切断（没有 `speech.audio.done`）时必须换号，不能把半段音频 200 出去 |
+
+**本批的裁剪与差异（如实记录）**：
+
+- `browser_complete.go` 原版调用 `upstream.EnsureMinBudget` 抬档位输出预算下限，本仓库没有该特性（见 `continue_shim_test.go`）⇒ 预算参数恒传 0，续写段沿用请求体原值。
+- 同一 hunk 里 reporter 还夹带「空截断救援（starved）」，它依赖思考开关探测与档位预算下限，本仓库两者都没有 ⇒ 只收 browser-complete 一段。
+- 非流式路径的记账：reporter 把「被丢弃的首跳 + 采纳的续写跳」两次 usage 求和；本仓库非流式一律按最终响应记账 ⇒ 只记被采纳那一跳，并在日志里点明「上游共 2 次调用」。
+- TTS 截断判定本仓库**本来就正确**（`speech.go` 在缺 `speech.audio.done` 时返回错误、由 handler 换号），这条只补回归测试，不改实现。
 
 ### 2026-10 之后的修复集（本 fork 独有）
 

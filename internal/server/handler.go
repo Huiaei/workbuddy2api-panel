@@ -1801,6 +1801,42 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			st.outcome = reqlog.OutcomeHTTPError
 			return
 		}
+		// 非流式路径不会经过 continueReader。浏览器完成控制标记如果被当成
+		// 普通正文返回，Codex 会把回合直接判完成；这里做同样的单次续写保护。
+		//
+		// 只收这一段是刻意的：同一 hunk 里 reporter 还夹带了「空截断救援（starved）」，
+		// 那套依赖 upstream 的档位输出预算下限与关思考重发，本仓库没有移植。
+		if marker := browserCompleteAggregateText(resp); marker != "" {
+			declared, toolTurn := bodyToolShape(body)
+			if declared || toolTurn {
+				// 预算参数传 0：本仓库没有「档位输出预算下限」特性（不抬下限）。
+				if rb, ok := browserCompleteRetryBody(body, resp, 0); ok {
+					if rc2, st2, _, e2 := h.cfg.Upstream.ChatStreamContext(r.Context(), acct, rb, clientIP, chatMeta); e2 == nil && st2 < 400 && rc2 != nil {
+						if resp2, e3 := upstream.Aggregate(rc2); e3 == nil {
+							rc2.Close()
+							// 记账口径：本仓非流式一律按最终 resp 的 usage 计（不累加被丢弃的
+							// 首跳）。reporter 那版把两跳 usage 求和（billUsage），依赖本仓没有
+							// 的 starved/预算下限记账链，这里保持单跳口径并在日志里点明。
+							log.Printf("INFO: [browser-complete] non-stream acct=%s model=%s: 记账只取被采纳的那一跳（上游共 2 次调用）",
+								logfmt.Label(acct.UID, acct.Nickname), bareModel)
+							resp = resp2
+							log.Printf("INFO: [browser-complete] non-stream acct=%s model=%s: 检测到独立浏览器完成控制标记 → 续写一次真正任务",
+								logfmt.Label(acct.UID, acct.Nickname), bareModel)
+						} else {
+							rc2.Close()
+							log.Printf("WARN: [browser-complete] non-stream acct=%s model=%s: 续写聚合失败: %v",
+								logfmt.Label(acct.UID, acct.Nickname), bareModel, e3)
+						}
+					} else {
+						if rc2 != nil {
+							rc2.Close()
+						}
+						log.Printf("WARN: [browser-complete] non-stream acct=%s model=%s: 续写请求失败（status=%d err=%v）→ 保留原始响应",
+							logfmt.Label(acct.UID, acct.Nickname), bareModel, st2, e2)
+					}
+				}
+			}
+		}
 		// 标记修复（非流式）：把正文里的原生工具调用标记还原成 message.tool_calls。
 		// 只在「没有结构化 tool_calls」且「finish_reason 为 stop」时生效（见 dsml.go）；
 		// 名单为空时走弱判定（tools 声明在中转环节丢失是常态）。
