@@ -355,7 +355,7 @@ func (c *Client) probeGlobalModels(a *auth.Auth) (names []string, infos []ModelI
 		// 这条路径就是 issue #216 的现场：企业端点只有 18 条旧目录，且 hy4-preview
 		// 的 credits 在那里是 x0.00（v3 是 x0.29）——来源必须能被面板看见，否则
 		// 用户只会看到「模型少了 11 个、倍率是 0」而不知道是降级。
-		log.Printf("WARN: [upstream] global models: v3/config probe failed (degraded to enterprise endpoint): %v", v3.err)
+		degradedWarnOnce("global-models/v3", "WARN: [upstream] global models: v3/config probe failed (degraded to enterprise endpoint): %v", v3.err)
 		names, infos, efforts, defaults = extractEfforts(enterprise.infos)
 		if len(names) == 0 {
 			names = enterprise.names
@@ -363,7 +363,7 @@ func (c *Client) probeGlobalModels(a *auth.Auth) (names []string, infos []ModelI
 		return names, infos, efforts, defaults, globalCatalogSourceEnterprise, nil
 	}
 	if enterprise.err != nil {
-		log.Printf("WARN: [upstream] global models: enterprise endpoint failed (v3/config only): %v", enterprise.err)
+		degradedWarnOnce("global-models/enterprise", "WARN: [upstream] global models: enterprise endpoint failed (degraded to v3/config, catalog served normally): %v", enterprise.err)
 		names, infos, efforts, defaults = extractEfforts(v3.infos)
 		if len(names) == 0 {
 			names = v3.names
@@ -850,3 +850,24 @@ func parseGlobalModelLoose(obj map[string]any) (ModelInfo, bool) {
 	}
 	return mi, true
 }
+
+// degradedWarnOnce 只在一路模型目录探测**首次**降级时打一行 WARN（来自报告者 fork 的
+// 392f8ac，issue #283）：企业端点是永续 500、/v3/config 每次都接住，目录照常下发，
+// 但每轮 warm model rates 都重打一行 WARN（4 天 49 次），把真故障淹掉。
+//
+// 代价：进程重启前每种降级只报一次，「恢复后再失败」不会再告警；逐次可见性靠每轮都写的
+// warm model rates 那行（ok / failed 都在）。
+func degradedWarnOnce(key, format string, args ...any) {
+	degradedWarnMu.Lock()
+	defer degradedWarnMu.Unlock()
+	if degradedWarnSeen[key] {
+		return
+	}
+	degradedWarnSeen[key] = true
+	log.Printf(format, args...)
+}
+
+var (
+	degradedWarnMu   sync.Mutex
+	degradedWarnSeen = map[string]bool{}
+)

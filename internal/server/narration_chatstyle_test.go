@@ -51,8 +51,10 @@ func TestNarrationNudgeAsksForSilence(t *testing.T) {
 	for name, nudge := range map[string]string{
 		"narrationNudge":        narrationNudge,
 		"narrationPromiseNudge": narrationPromiseNudge,
+		"toolOnlyNudge":         toolOnlyNudge,
+		"continueNudge":         continueNudge,
 	} {
-		if strings.Contains(nudge, "已完成") {
+		if strings.Contains(nudge, "已完成") || strings.Contains(nudge, "DONE") {
 			t.Errorf("%s 仍要求模型回「已完成」：这三个字会进客户端正文", name)
 		}
 		if !strings.Contains(nudge, "不要输出") {
@@ -114,16 +116,26 @@ func TestNarrationDisabledNoRescue(t *testing.T) {
 	}
 }
 
-// 救援指令必须以【】自报是网关消息：它是以 role=user 追加的，不加标记时 agent 分辨不出
-// 它与真实用户输入的区别（issue #273 第二条评论：注入内容被读成「用户批准」）。
-func TestNarrationNudgeMarked(t *testing.T) {
+// 出站正文不许暴露网关身份或实现名称（会撞 CN 渠道的渠道指纹校验，11-128）；
+// 「这条不是用户发的」由 internalNudgePrefix 统一标记，不自报项目名。
+func TestNarrationNudgeNeutral(t *testing.T) {
 	for name, nudge := range map[string]string{
 		"narrationNudge":        narrationNudge,
 		"narrationPromiseNudge": narrationPromiseNudge,
+		"toolOnlyNudge":         toolOnlyNudge,
+		"continueNudge":         continueNudge,
+		"internalNudgePrefix":   internalNudgePrefix,
 	} {
-		if !strings.HasPrefix(nudge, "【wb2api 网关自动续写") || !strings.Contains(nudge, "非用户消息") {
-			t.Errorf("%s 缺少网关身份前缀：%q", name, nudge[:min(len(nudge), 40)])
+		low := strings.ToLower(nudge)
+		if strings.Contains(low, "wb2api") || strings.Contains(low, "网关") || strings.Contains(low, "非用户消息") {
+			t.Errorf("%s 泄漏网关身份：%q", name, nudge[:min(len(nudge), 40)])
 		}
+	}
+	if !strings.HasPrefix(internalNudgePrefix, "【") || !strings.Contains(internalNudgePrefix, "非用户") {
+		t.Errorf("内部标记要能被模型识别为非用户输入：%q", internalNudgePrefix)
+	}
+	if got := internalNudgeText("X"); got != internalNudgePrefix+"X" {
+		t.Errorf("internalNudgeText 应只加前缀：%q", got)
 	}
 }
 

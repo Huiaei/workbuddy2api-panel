@@ -530,6 +530,18 @@ func applyModelInfoFields(entry map[string]any, mi upstream.ModelInfo) map[strin
 	if mi.ReasoningSummary != "" {
 		entry["reasoning_summary"] = mi.ReasoningSummary
 	}
+	// 多模态能力（2026-11-25）：magpie 的 live 模型目录只认 modalities.input，
+	// 读不到就是「纯文本模型」——界面上图片附件直接禁用（实测：wb2api 把图片
+	// 能力吞掉了）。这里显式下发 modalities，并附 OpenRouter 风格的
+	// input_modalities / output_modalities；与既有 supports_images 并存，
+	// 三种口径各喂一类客户端，互不覆盖。
+	inputModalities := []string{"text"}
+	if mi.SupportsImages {
+		inputModalities = []string{"text", "image"}
+	}
+	entry["modalities"] = map[string]any{"input": inputModalities, "output": []string{"text"}}
+	entry["input_modalities"] = inputModalities
+	entry["output_modalities"] = []string{"text"}
 	return entry
 }
 
@@ -650,7 +662,38 @@ func (h *Handler) modelList() []map[string]any {
 			out = append(out, entry)
 		}
 	}
+	disambiguatePromoNames(out)
 	return out
+}
+
+// disambiguatePromoNames 给「同域内与兄弟模型重名」的优惠条目补上标签（来自报告者
+// fork 的 d221c72，issue #286）：上游 hy4-flash-free 与 hy4-flash 都叫「Hy4 flash」，
+// 一个 0 分、一个 x0.03——只认 name 的客户端里两行长一样，选了免费那行的可能实际
+// 发出付费 id。名字唯一的条目不碰（多数优惠模型没有同名兄弟）；跨域同名也不碰，
+// id 前缀本来就不同。
+func disambiguatePromoNames(list []map[string]any) {
+	key := func(e map[string]any) string {
+		id, _ := e["id"].(string)
+		realm := id
+		if i := strings.IndexByte(id, ':'); i >= 0 {
+			realm = id[:i]
+		}
+		name, _ := e["name"].(string)
+		return realm + "|" + name
+	}
+	count := map[string]int{}
+	for _, e := range list {
+		count[key(e)]++
+	}
+	for _, e := range list {
+		name, _ := e["name"].(string)
+		label, _ := e["promo_label"].(string)
+		if name == "" || label == "" || count[key(e)] < 2 {
+			continue
+		}
+		e["name"] = name + "（" + label + "）"
+		count[key(e)]-- // 同名同标签的兄弟只改一条，够区分即可
+	}
 }
 
 // fetchGlobalModels 返回 global 模型名单（纯动态探测结果）及被探测账号。

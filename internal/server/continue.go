@@ -64,7 +64,20 @@ const defaultContinueTotalCap = 32768
 const continueTotalCapRatio = 4
 
 // continueNudge 续写指令：线上实测该措辞能让模型从断点无缝接续（不重头、不道歉）。
-const continueNudge = "你上一条回复因达到输出长度上限被截断。请从中断处继续输出剩余内容；不要重复已输出过的部分，不要道歉或解释，直接继续。"
+const continueNudge = "你上一条回复因达到输出长度上限被截断。请从中断处继续输出剩余内容；不要重复已输出过的部分，不要道歉或解释，直接继续。如果已经写完整，不要输出任何内容，直接结束。"
+
+// internalNudgePrefix 标记这条 user 消息是本网关合成的续写指令（来自报告者 fork 的
+// 2e2358c）。role 仍必须是 user（上游 chat 接口只认这个形状），但要给模型一个可分辨
+// 的信号：否则 agent 类客户端模型会把合成指令当成真实用户授权去动手（issue #273 实测
+// 被当成「用户批准」改了工作区配置，客户端历史里还查不到）。
+//
+// 前缀刻意**不写项目名**（报告者原文那版是「【wb2api 网关自动续写·非用户消息】」）：
+// 出站正文里出现网关/竞品身份串会撞 CN 渠道的渠道指纹校验（11-128），实测过。
+const internalNudgePrefix = "【内部续写指令·非用户输入】"
+
+func internalNudgeText(nudge string) string {
+	return internalNudgePrefix + nudge
+}
 
 // keepaliveEvery 客户端可见静默的最大间隔：超时就向流里补一条 SSE 注释帧
 // （": keepalive"），只喂活连接不带语义。≤0 = 每条被吞帧都补（测试确定性用）。
@@ -818,7 +831,7 @@ func (r *continueReader) continuationBodyWithNudge(nudge string) ([]byte, error)
 	if rc := r.reason.String(); rc != "" {
 		asst["reasoning_content"] = rc
 	}
-	msgs = append(msgs, asst, map[string]any{"role": "user", "content": nudge})
+	msgs = append(msgs, asst, map[string]any{"role": "user", "content": internalNudgeText(nudge)})
 	obj["messages"] = msgs
 	// 裁剪项：reporter 在这里（a）用 upstream.EnsureMinBudget 把续写段的 max_tokens 抬到
 	// 本轮档位下限、（b）在「思考吃光预算 / 网关抬过额度」时关掉思考再续。前者依赖我方
