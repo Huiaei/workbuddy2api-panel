@@ -933,8 +933,9 @@ for (const [id, key] of [['mdRealm', 'realm'], ['mdCap', 'cap'], ['mdEffort', 'e
 $('mdReset').onclick = resetModelFilter;
 $('btnModels').onclick = () => loadModels(true);
 
-/* ── 日志（频道：全部/任务/对话/系统） ─────────────────────────────── */
+/* ── 日志（频道：全部/任务/对话/系统；级别：全部/警告+/仅错误） ──────── */
 let logCh = 'all';
+let logLvl = 'all';
 $('logChips').addEventListener('click', ev => {
   const b = ev.target.closest('button[data-ch]');
   if (!b) return;
@@ -942,6 +943,32 @@ $('logChips').addEventListener('click', ev => {
   document.querySelectorAll('#logChips .chip').forEach(c => c.classList.toggle('on', c === b));
   loadLogs();
 });
+if ($('logLvlChips')) $('logLvlChips').addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-lvl]');
+  if (!b) return;
+  logLvl = b.dataset.lvl;
+  document.querySelectorAll('#logLvlChips .chip').forEach(c => c.classList.toggle('on', c === b));
+  loadLogs();
+});
+// 级别筛选走服务端（环形缓冲每频道只有 500 行，前端先拉全量再筛会把
+// 「只看错误」的条目挤掉）。'all' 不带参数 = 后端不过滤。
+function logLevelQuery(lvl) {
+  return (!lvl || lvl === 'all') ? 'logs' : 'logs?level=' + encodeURIComponent(lvl);
+}
+// 行色标：后端入环时已按文案前缀判好级别（e.lvl），只有旧数据缺字段时才
+// 回落到关键词猜测——此前全靠正则，「失败 0 项」这种正常汇总行会被染红。
+function logEntryClass(e) {
+  const lvl = (e && e.lvl) || '';
+  if (lvl === 'error') return ' e';
+  if (lvl === 'warn') return ' w';
+  if (lvl) return '';
+  const t = (e && e.text) || '';
+  // 旧数据没有 lvl：按与后端一致的「行首级别前缀」判，不要用包含匹配——
+  // 包含匹配会把「失败 0 项」这类正常汇总行染成红色。
+  if (/^(err|error|fatal|panic)([:：]|\s|$)/i.test(t)) return ' e';
+  if (/^(warn|warning|警告)([:：]|\s|$)/i.test(t)) return ' w';
+  return '';
+}
 async function loadLogs() {
   const box = $('logBox');
   const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
@@ -952,7 +979,7 @@ async function loadLogs() {
   rq.set('limit', limit);
   try {
     const [d, metrics, requestRows, credit] = await Promise.all([
-      api('logs'),
+      api(logLevelQuery(logLvl)),
       api('request_metrics').catch(() => ({})),
       api('request_logs?' + rq.toString()).catch(() => ({ entries: [] })),
       api('credit_history?limit=' + creditLimitValue()).catch(() => null),
@@ -966,7 +993,7 @@ async function loadLogs() {
     const entries = (d.entries || []).filter(e => logCh === 'all' || e.ch === logCh);
     box.innerHTML = entries.length
       ? entries.map(e => {
-        const lvl = /error|失败|错误/.test(e.text) ? ' e' : /warn|冷却|熔断/.test(e.text) ? ' w' : '';
+        const lvl = logEntryClass(e);
         const t = e.ts ? new Date(e.ts).toLocaleTimeString('zh-CN', { hour12: false }) : '';
         const ch = logCh === 'all' ? '<i class="lch c-' + esc(e.ch) + '">' + ({ task: '任务', chat: '对话', sys: '系统' }[e.ch] || e.ch) + '</i>' : '';
         return '<span class="ln' + lvl + '">' + ch + esc(t + ' ' + e.text) + '</span>';
@@ -975,9 +1002,10 @@ async function loadLogs() {
     if (logPin && atEnd) box.scrollTop = box.scrollHeight;
     const counts = {};
     for (const e of (d.entries || [])) counts[e.ch] = (counts[e.ch] || 0) + 1;
+    const lvlNote = logLvl === 'all' ? '' : (logLvl === 'error' ? ' · 仅错误' : ' · 警告及以上');
     $('logNote').textContent = (logCh === 'all'
       ? '任务 ' + (counts.task || 0) + ' · 对话 ' + (counts.chat || 0) + ' · 系统 ' + (counts.sys || 0)
-      : (logCh === 'task' ? '任务' : logCh === 'chat' ? '对话' : '系统') + ' ' + entries.length + ' 行') +
+      : (logCh === 'task' ? '任务' : logCh === 'chat' ? '对话' : '系统') + ' ' + entries.length + ' 行') + lvlNote +
       (d.archive_error ? ' · 任务日志保存失败：' + d.archive_error : ' · 每频道独立保留');
     renderCreditHistory(credit);
   } catch (e) { /* 概览已提示 */ }

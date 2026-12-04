@@ -25,6 +25,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/credithist"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/httpauth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/loglevel"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/reqlog"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/scheduler"
@@ -314,8 +315,30 @@ func (p *Panel) balanceRefreshedAt() time.Time {
 }
 
 // logsHandler 返回日志环形缓冲快照（时间升序，含频道标记 chat/task/sys）。
+// logsHandler 返回运行日志快照。
+//
+// 支持 ?level=debug|info|warn|error（缺省 all = 不过滤）：面板「运行日志」的
+// 级别筛选走这里，服务端先筛再返回——环形缓冲每频道只有 500 行，前端拉全量
+// 再筛会让「只看错误」被对话流水挤掉。响应里的 level 是实际生效的级别，
+// 前端据此显示提示语（避免「以为筛了其实没筛」）。
 func (p *Panel) logsHandler(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"entries": p.logs.Snapshot(), "archive_error": p.logs.ArchiveError()})
+	raw := strings.TrimSpace(r.URL.Query().Get("level"))
+	effective := "all"
+	min := loglevel.Debug
+	if raw != "" && !strings.EqualFold(raw, "all") {
+		lvl, ok := loglevel.Parse(raw)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, "unknown level: "+raw+"（可选 debug / info / warn / error）")
+			return
+		}
+		min = lvl
+		effective = lvl.String()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entries":       p.logs.SnapshotFrom(min),
+		"archive_error": p.logs.ArchiveError(),
+		"level":         effective,
+	})
 }
 
 // requestMetrics 返回进程内请求指标、最近 100 条与归档状态。

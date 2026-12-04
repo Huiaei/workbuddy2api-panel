@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/loglevel"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/prompt"
 )
@@ -63,6 +64,16 @@ type Config struct {
 		LogFileMaxMB int `json:"log_file_max_mb"`
 		// LogFileBackups 轮转保留份数，缺省 3；<=0 回落默认。
 		LogFileBackups int `json:"log_file_backups"`
+		// LogFileLevel 落盘文件记录的**最低**级别：debug / info / warn / error，
+		// 缺省 info（= 全量，与历史行为一致）。
+		//
+		// 存在的理由：面板「运行日志」是内存环形缓冲（全量、可筛选），而日志文件
+		// 是要长期留着翻的——对话流水把文件撑满之后，真正要查的警告/错误反而被
+		// 挤到轮转之外。设成 warn 后文件只收警告与错误，面板仍然全量可见。
+		//
+		// 只影响文件 sink：控制台与面板环形缓冲永远全量（否则面板的「筛选」就
+		// 变成了「看已经丢掉的东西」）。启动期装配，改动需重启。
+		LogFileLevel string `json:"log_file_level"`
 	} `json:"logging"`
 
 	Server struct {
@@ -396,6 +407,7 @@ func Default() *Config {
 	c.Logging.RequestArchiveMaxMB = 100
 	c.Logging.LogFileMaxMB = 64
 	c.Logging.LogFileBackups = 3
+	c.Logging.LogFileLevel = "info"
 	// 缺省 true 靠显式赋值实现（同 Schedule 开关）：JSON 里键缺席时字段保留此值，
 	// 只有显式 false 才关闭来源记录。
 	c.Logging.RequestClientInfo = true
@@ -642,6 +654,9 @@ func applyEnv(c *Config) {
 			c.Upstream.IdleTimeoutSeconds = n
 		}
 	}
+	if v := os.Getenv("WB2A_LOG_FILE_LEVEL"); v != "" {
+		c.Logging.LogFileLevel = v
+	}
 	if v := os.Getenv("WB2A_USER_AGENT"); v != "" {
 		c.Upstream.UserAgent = v
 	}
@@ -703,6 +718,7 @@ func (c *Config) EnvironmentManagedFields() []string {
 		{"WB2A_DEVICE_TOKEN_FILE", "upstream.device_token_file", ""}, {"WB2A_PASSTHROUGH_IP", "upstream.passthrough_ip", "bool"},
 		{"WB2A_TLS_FINGERPRINT", "upstream.tls_fingerprint", ""},
 		{"WB2A_SANITIZE_FINGERPRINTS", "features.sanitize_blacklist_fingerprints", "bool"},
+		{"WB2A_LOG_FILE_LEVEL", "logging.log_file_level", ""},
 		{"WB2A_PROMPT_MODE", "prompt.mode", ""}, {"WB2A_PROMPT_FILE", "prompt.file", ""},
 		{"WB2A_EXPIRING_SOON", "pool.expiring_soon", ""}, {"WB2A_PREFER_EXPIRING", "pool.prefer_expiring", "bool"},
 	}
@@ -746,6 +762,9 @@ func (c *Config) normalize() error {
 	}
 	if c.Logging.LogFileBackups <= 0 {
 		c.Logging.LogFileBackups = 3
+	}
+	if strings.TrimSpace(c.Logging.LogFileLevel) == "" {
+		c.Logging.LogFileLevel = "info"
 	}
 	// 入站读取上限（issue #100）：空值回落默认 300s；"0" 合法（不限制）；
 	// 负值无语义，fail fast（静默钳 0 会把保护悄悄关掉）。
@@ -837,6 +856,9 @@ func (c *Config) normalize() error {
 		c.Upstream.TLSFingerprint = strings.ToLower(strings.TrimSpace(c.Upstream.TLSFingerprint))
 	default:
 		return fmt.Errorf("upstream.tls_fingerprint: 取值 %q 无效（可选 node / go）", c.Upstream.TLSFingerprint)
+	}
+	if _, ok := loglevel.Parse(c.Logging.LogFileLevel); !ok {
+		return fmt.Errorf("logging.log_file_level: 取值 %q 无效（可选 debug / info / warn / error）", c.Logging.LogFileLevel)
 	}
 	// 积分燃尽熔断（issue #229）：阈值 <= 0 = 关闭（默认，零回归）。
 	if c.Pool.BurnGuardLimit < 0 {

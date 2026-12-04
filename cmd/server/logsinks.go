@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/logfile"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/loglevel"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/server"
 )
 
@@ -25,6 +26,8 @@ type logSinks struct {
 	closer io.Closer
 	// path 文件 sink 的实际路径（空 = 没落盘）。
 	path string
+	// level 文件 sink 记录的最低级别名（仅用于启动日志展示）。
+	level string
 }
 
 // safeWriter 吞掉底层写错误。
@@ -60,7 +63,7 @@ func newLogSinks() *logSinks {
 // attachFile 追加文件 sink（写失败不阻断启动）。
 //
 // 路径为空时：托盘构建回落到默认路径；控制台构建保持不落盘（与现有行为一致）。
-func (s *logSinks) attachFile(path string, maxSizeMB, backups int) error {
+func (s *logSinks) attachFile(path string, maxSizeMB, backups, minLevel int, levelName string) error {
 	if path == "" {
 		path = defaultLogFilePath()
 	}
@@ -73,9 +76,18 @@ func (s *logSinks) attachFile(path string, maxSizeMB, backups int) error {
 	}
 	s.closer = file
 	s.path = path
+	s.level = levelName
 	// 文件 sink 放在最后：即便它写失败，也不会挡住面板环形缓冲。
-	s.system = io.MultiWriter(s.system, file)
-	s.chat = io.MultiWriter(s.chat, file)
+	//
+	// 落盘前套一层级别过滤：面板环形缓冲与控制台始终全量，只有文件按
+	// logging.log_file_level 只留警告以上——长期留档的价值在「查问题」，
+	// 而不是把 gigabytes 的对话流水一起存下来。
+	var fileSink io.Writer = file
+	if minLevel > 0 {
+		fileSink = loglevel.NewWriter(file, loglevel.Level(minLevel))
+	}
+	s.system = io.MultiWriter(s.system, fileSink)
+	s.chat = io.MultiWriter(s.chat, fileSink)
 	return nil
 }
 

@@ -25,6 +25,7 @@ import (
 	"github.com/linguo2625469/workbuddy2api-panel/internal/credithist"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/guard"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/loglevel"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/panel"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/pool"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/redisstore"
@@ -45,7 +46,7 @@ import (
 // 1.14.1-panel = 吸收上游停更后与报告者 fork（misakano7545）的新修复：11134 供应商
 // 过载不再误罚账号、请求级错误不再解绑会话粘性、SSE 断流补截断终态与粘帧拆分、
 // 企业版账号不再空跑成长任务、快过期加权保底等。
-const appVersion = "1.14.7-panel"
+const appVersion = "1.14.8-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -471,12 +472,13 @@ func run() error {
 	//
 	// 托盘构建（tray tag）额外兜底：配置里没写 log_file 时，落到 exe 同目录
 	// logs/wb2api.log —— 托盘版没有控制台，不落盘就等于完全看不到日志。
-	if err := sinks.attachFile(cfg.Logging.LogFile, cfg.Logging.LogFileMaxMB, cfg.Logging.LogFileBackups); err != nil {
+	fileLevel, _ := loglevel.Parse(cfg.Logging.LogFileLevel)
+	if err := sinks.attachFile(cfg.Logging.LogFile, cfg.Logging.LogFileMaxMB, cfg.Logging.LogFileBackups, int(fileLevel), fileLevel.String()); err != nil {
 		log.Printf("WARN: 日志落盘不可用（仅输出到控制台）: %v", err)
 	}
 	sinks.attachPanel(pn.Logs())
 	if sinks.path != "" {
-		log.Printf("INFO: 日志落盘已启用: %s", sinks.path)
+		log.Printf("INFO: 日志落盘已启用: %s（记录级别 ≥ %s；面板运行日志始终全量）", sinks.path, sinks.level)
 	}
 
 	h := server.NewHandler(server.Config{
@@ -831,6 +833,12 @@ func restartRequiredFields(current, next *Config) []string {
 	changed("logging.request_archive_enabled", current.Logging.RequestArchiveEnabled, next.Logging.RequestArchiveEnabled)
 	changed("logging.request_retention_days", current.Logging.RequestRetentionDays, next.Logging.RequestRetentionDays)
 	changed("logging.request_archive_max_mb", current.Logging.RequestArchiveMaxMB, next.Logging.RequestArchiveMaxMB)
+	// 日志文件 sink（路径 / 体积上限 / 份数 / 级别）只在启动时装配一次，进程内
+	// 不再读配置——改了必须重启，否则面板显示「已保存」而文件里什么都没变。
+	changed("logging.log_file", current.Logging.LogFile, next.Logging.LogFile)
+	changed("logging.log_file_max_mb", current.Logging.LogFileMaxMB, next.Logging.LogFileMaxMB)
+	changed("logging.log_file_backups", current.Logging.LogFileBackups, next.Logging.LogFileBackups)
+	changed("logging.log_file_level", current.Logging.LogFileLevel, next.Logging.LogFileLevel)
 	// cn.chat_base 同样只在装配期写进 up.ChatBaseCN（请求路径并发读取，不做热改）。
 	changed("cn.chat_base", current.CN.ChatBase, next.CN.ChatBase)
 	// server.read_timeout 写进 http.Server.ReadTimeout（装配期）。

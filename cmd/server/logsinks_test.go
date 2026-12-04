@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/loglevel"
 )
 
 // TestSafeWriterSwallowsErrors 保证「没有控制台的 GUI 进程」写 stderr 失败时
@@ -56,7 +58,7 @@ func TestLogSinksAttachPanel(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "wb2api.log")
 	s := newLogSinks()
-	if err := s.attachFile(path, 1, 1); err != nil {
+	if err := s.attachFile(path, 1, 1, int(loglevel.Info), "info"); err != nil {
 		t.Fatalf("attachFile: %v", err)
 	}
 	defer s.Close()
@@ -84,7 +86,7 @@ func TestLogSinksAttachFileFailure(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
 		t.Fatalf("准备阻塞文件: %v", err)
 	}
-	if err := s.attachFile(filepath.Join(blocker, "sub", "x.log"), 1, 1); err == nil {
+	if err := s.attachFile(filepath.Join(blocker, "sub", "x.log"), 1, 1, int(loglevel.Info), "info"); err == nil {
 		t.Fatal("落盘失败时应返回错误")
 	}
 	s.system.Write([]byte("still alive"))

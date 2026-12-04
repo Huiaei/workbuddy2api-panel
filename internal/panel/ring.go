@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/atomicfile"
+	"github.com/linguo2625469/workbuddy2api-panel/internal/loglevel"
 )
 
 // 日志频道。
@@ -30,9 +31,14 @@ const (
 )
 
 // LogEntry 单条日志（时间戳取写入时刻；log 包行的行首日期时间已被剥离）。
+//
+// Lvl 是入环时按文案前缀判定的级别（debug/info/warn/error，见 internal/loglevel）。
+// 面板「运行日志」用它做筛选与行色标：此前前端自己用正则 /error|失败|错误/ 猜，
+// 于是「失败 0 项」这种正常汇总行也会被染成红色。
 type LogEntry struct {
 	TS   time.Time `json:"ts"`
 	Ch   string    `json:"ch"`
+	Lvl  string    `json:"lvl"`
 	Text string    `json:"text"`
 }
 
@@ -187,7 +193,7 @@ func (r *Ring) Write(p []byte) (int, error) {
 		}
 		text := boundedLogText(tsPrefixRe.ReplaceAllString(line, ""))
 		channel := classifyLine(text)
-		r.appendLocked(LogEntry{TS: now, Ch: channel, Text: text})
+		r.appendLocked(LogEntry{TS: now, Ch: channel, Lvl: loglevel.Detect(text).String(), Text: text})
 		taskChanged = taskChanged || channel == ChTask
 	}
 	if taskChanged {
@@ -198,9 +204,26 @@ func (r *Ring) Write(p []byte) (int, error) {
 
 // Snapshot 按写入顺序返回缓冲内全部条目（拷贝，调用方可安全持有）。
 func (r *Ring) Snapshot() []LogEntry {
+	return r.SnapshotFrom(loglevel.Debug)
+}
+
+// SnapshotFrom 返回级别 >= min 的条目（面板 level=warn/error 筛选走这里）。
+//
+// 过滤放在服务端而不是前端：环形缓冲只有 500 行/频道，前端先拉全量再筛会让
+// 「只看错误」的场景被对话流水挤掉——服务端筛可以直接把整个缓冲里够级别的
+// 条目挑出来。
+func (r *Ring) SnapshotFrom(min loglevel.Level) []LogEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]LogEntry, len(r.entries))
-	copy(out, r.entries)
+	out := make([]LogEntry, 0, len(r.entries))
+	for _, e := range r.entries {
+		if min <= loglevel.Debug {
+			out = append(out, e)
+			continue
+		}
+		if lvl, ok := loglevel.Parse(e.Lvl); ok && lvl >= min {
+			out = append(out, e)
+		}
+	}
 	return out
 }
