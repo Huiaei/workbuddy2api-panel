@@ -132,6 +132,8 @@
     "cost_explore_interval": "30m",
     "credit_floor": 100,
     "cross_domain_fallback": false,
+    "_comment_prefer_realm": "all: 前缀的偏好域（模型名写成 all:xxx 时由网关在两域之间挑）。空字符串 = 自动：优先能服务该模型的账号数多的一侧，其次可动用余额多的一侧，打平时轮流。填 cn 或 global 则优先该域（仅当它此刻真能服务这个模型时生效）。cn:xxx / global:xxx 与裸名 xxx 的行为完全不受影响。",
+    "prefer_realm": "",
     "_comment_burn_guard": "积分燃尽熔断（issue #229）：窗口内单账号累计烧掉的积分超过 burn_guard_limit → 该账号熔断冷却（避免把还在烧钱的号继续派单）。0 = 关闭。",
     "burn_guard_limit": 0,
     "burn_guard_window": "10m",

@@ -67,6 +67,9 @@ type Pool struct {
 	// 仅由选号调用方（server handler）读取：开启后，未带 realm 前缀的请求在首选域
 	// 选不到可用号时改用另一域再选一次；显式 cn:/global: 前缀不受影响。
 	crossDomainFallback bool
+	// preferRealm 是 "all:" 前缀的偏好域（"" = 自动按可用号数与余额挑）。
+	// 只影响 all: 的初始域选择，不改变 cn:/global: 显式前缀与裸名的语义。
+	preferRealm string
 	// maxInFlight 单账号最大在途请求数；0 = 不限（租约关闭）。
 	maxInFlight int
 	// maxInFlightGlobal global 域单账号在途上限分档（WAF 403 修复 P1-1：global 域

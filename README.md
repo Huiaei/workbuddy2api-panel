@@ -427,6 +427,25 @@ WorkBuddy2API 是一个自托管的 **OpenAI 兼容反向代理网关**，将腾
 - 非流式路径的记账：reporter 把「被丢弃的首跳 + 采纳的续写跳」两次 usage 求和；本仓库非流式一律按最终响应记账 ⇒ 只记被采纳那一跳，并在日志里点明「上游共 2 次调用」。
 - TTS 截断判定本仓库**本来就正确**（`speech.go` 在缺 `speech.audio.done` 时返回错误、由 handler 换号），这条只补回归测试，不改实现。
 
+### 模型名 `all:` 前缀（本 fork 独有，1.14.9）
+
+原项目要求调用方自己在 `cn:` / `global:` 之间选域。本 fork 增加第三种：
+
+| 名字 | 语义 |
+|---|---|
+| `all:<模型>` | 网关按「可用号数 → 可动用余额 → 轮流」挑一个域，选定后与显式前缀完全等价；决策域不可用时自动换域再试一次 |
+| `cn:<模型>` | 只打国内域（不变） |
+| `global:<模型>` | 只打国际域（不变） |
+| `<模型>`（裸名） | 按国内域处理（不变） |
+
+`all:` 条目只在**两域都有同名模型**时出现（`GET /v1/models`），并且是保守合并：
+上限取小、能力取交集、牌价不同时附 `credits_by_realm`。偏好域可用 `pool.prefer_realm`
+固定（`cn` / `global`），留空为自动。
+
+落点：`internal/server/resolve_model.go`（前缀解析）、`internal/server/model_alias.go`
+（条目合并 + 黑名单判定）、`internal/pool/realm_pick.go`（域决策）、
+`internal/server/handler.go`（请求路径接线）、`cmd/server/config.go`（`pool.prefer_realm`）。
+
 ### 2026-10 之后的修复集（本 fork 独有）
 
 上游 `linguo2625469/workbuddy2api-panel` 于 2026-10-21 停止维护。本 fork 在其停止前
@@ -830,7 +849,7 @@ curl -s http://localhost:7863/v1/search/messages \
 | `POST /v1/messages`、`POST /messages` | Anthropic Messages | 官方 SDK 用 `x-api-key`；`Authorization: Bearer` 也接受 |
 | `POST /v1/responses` | OpenAI Responses | `instructions` → system 消息，`input[]` → messages |
 | `POST /v1/search/messages`、`POST /v1/search` | Anthropic 风格的联网搜索 | 走上游 `/agenttool/v1/search`，**不是**对话转发 |
-| `GET /v1/models` | OpenAI Models | 返回带 `cn:` / `global:` 前缀的模型 id |
+| `GET /v1/models` | OpenAI Models | 返回带 `cn:` / `global:` 前缀的模型 id；两域同名的模型另有一条 `all:`（网关统一决策，见下） |
 | `GET /status`、`GET /healthz` | — | 账号池汇总 / 探活 |
 
 > `/v1/search/messages` 是**搜索**端点，与 Anthropic 的 `/v1/messages` 对话端点**不要混淆**。
@@ -873,10 +892,37 @@ curl -s http://127.0.0.1:7863/v1/chat/completions \
 |---|---|
 | `cn:glm-5.3` | 显式国内域 |
 | `global:glm-5.3` | 显式国际域 |
+| `all:glm-5.3` | **由网关在两域之间挑**（仅当两域都有该模型；见下节） |
 | `glm-5.3`（裸名） | **按国内域处理** |
 
 前缀解析规则（`internal/server/resolve_model.go`）：取第一个 `:`，前段恰为
-`cn` / `global` 才剥离；其余一律当裸名走国内域。大小写敏感（必须是精确的小写枚举）。
+`cn` / `global` / `all` 才剥离；其余一律当裸名走国内域。大小写敏感（必须是精确的小写枚举）。
+
+#### `all:` —— 不用自己选域
+
+池里两域都有同一个模型时，`GET /v1/models` 会多出一条 `all:<模型名>`。写 `all:` 表示
+「**你替我挑**」：
+
+```json
+{"model":"all:deepseek-v4.1-flash-sg","messages":[{"role":"user","content":"hi"}]}
+```
+
+网关按这个顺序决定打哪个域（`internal/pool/realm_pick.go` 的 `PickRealmForModel`）：
+
+1. `pool.prefer_realm` 指定的偏好域（前提是它此刻真能服务这个模型）；
+2. 能服务该模型的账号数多的一侧；
+3. 可动用余额合计多的一侧；
+4. 两域打平 → 轮流，避免恒压一侧。
+
+选定之后就是普通请求：选号、会话粘性、计费、模型级负缓存都用这个具体域；**该域随后
+不可用（整域冷却 / 这个模型 11102 / 在途占满）时会自动换到另一域再试一次**，所以
+`all:` 不会因为某一侧抖动而变成死型号。`cn:` / `global:` 的钉死语义一字未改——
+想确定走某一域就继续写前缀。
+
+`all:` 条目是**保守合并**出来的：上下文窗口、`max_output_tokens`、`max_allowed_size`
+取两域较小值，`supports_images` / `supports_tool_call` / `supports_reasoning` 等能力
+**两侧都为真才声明**（因为请求可能落到任一侧），思考档位取交集；牌价两侧不同时照抄
+国内侧原文并额外给出 `credits_by_realm` 明细。详见 `internal/server/model_alias.go`。
 
 **这是最容易踩的坑**，而且报错信息有很强的误导性。池里只有国际版账号时，写裸名
 `glm-5.3` 会被派到国内域找号，一个都没有，于是返回：
@@ -972,6 +1018,7 @@ curl -s http://127.0.0.1:7863/v1/chat/completions \
 | `pool.degrade_cooldown` / `pool.degrade_cooldown_max` | `10m` / `2h` | 连败降权时长与上限钳制 |
 | `pool.cost_explore_interval` | `30m` | costTier 条件探索窗口：免费层垄断且存在未知号时，每窗口把一个真实请求搭车改道给未知号（零新增上游请求；成功即毕业，失败走既有错误策略）。`0` = 关停 |
 | `pool.credit_floor` | `100` | **积分保底**：账号余额低于该值时，对**实测收费**模型（tier 2，账本 6h 内有效观测）不再参与选号——防止收费模型把余额打穿、连免费模型都 402 冷却到次日签到（最坏约 11.5 小时不可用）。tier 0（实测免费）/ tier 1（无观测）**不受限**：保底保的是「留余额给免费模型用」，且 tier 1 若拦会让账本过期 / 重启清零的触底号死锁在「学不回来」。含会话粘性路径（粘性号触底则解绑换号）。全池触底且全 tier 2 时选号返回空（网关回 503），**不放行**。签到回血越过 floor 即刻自动恢复。`0` = 关闭 |
+| `pool.prefer_realm` | `""` | `all:` 前缀的偏好域：`""` = 自动（可用号数 → 余额 → 轮流），`"cn"` / `"global"` = 优先该域（仅当它此刻真能服务该模型时生效）。只影响 `all:` 的初始域，`cn:` / `global:` 与裸名行为不变。拼错启动即报错。热生效 |
 | `pool.cross_domain_fallback` | `false` | **裸模型名跨域回退**（issue #135）：开启后，请求 `model` 不带 `cn:` / `global:` 前缀时不再等价于 `cn:<模型>`——首选域（cn）选不到可用号（账号级冷却/熔断/在途占满，或该域账号对这个模型 11102 后被模型级负缓存避开）会自动改用另一域再选一次，客户端只写一个模型名即可跟随账号池切换。显式 `cn:` / `global:` 前缀**永不回退**（写哪个域就用哪个域）。跨域会消耗另一个域的额度，故默认关闭 |
 | `pool.breaker_threshold` | `3` | 连续失败触发熔断阈值 |
 | `pool.breaker_cooldown` | `30m` | 熔断基础退避时长 |

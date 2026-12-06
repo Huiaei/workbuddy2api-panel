@@ -357,6 +357,11 @@ type Config struct {
 		// 另一域再选一次；显式 cn:/global: 前缀不受影响，行为与引入前完全一致。
 		// 语义取舍：跨域会消耗另一个域的额度，属策略选择，故默认关闭、显式开启。
 		CrossDomainFallback bool `json:"cross_domain_fallback"`
+		// PreferRealm 是 "all:" 前缀的偏好域（2026-12-06 引入）。
+		// ""（默认）= 自动按「能服务该模型的账号数 → 可动用余额 → 轮流」挑；
+		// "cn" / "global" = 优先该域（仅当该域此刻真能服务这个模型时生效）。
+		// 只影响 all: 的初始域，cn:/global: 前缀与裸名的语义完全不变。
+		PreferRealm string `json:"prefer_realm"`
 	} `json:"pool"`
 
 	SessionSticky struct {
@@ -721,6 +726,7 @@ func (c *Config) EnvironmentManagedFields() []string {
 		{"WB2A_LOG_FILE_LEVEL", "logging.log_file_level", ""},
 		{"WB2A_PROMPT_MODE", "prompt.mode", ""}, {"WB2A_PROMPT_FILE", "prompt.file", ""},
 		{"WB2A_EXPIRING_SOON", "pool.expiring_soon", ""}, {"WB2A_PREFER_EXPIRING", "pool.prefer_expiring", "bool"},
+		{"WB2A_POOL_PREFER_REALM", "pool.prefer_realm", ""},
 	}
 	var out []string
 	for _, field := range fields {
@@ -804,6 +810,12 @@ func (c *Config) normalize() error {
 	}
 	if c.SessionGCInterval, err = time.ParseDuration(c.SessionSticky.GCInterval); err != nil {
 		return fmt.Errorf("session_sticky.gc_interval: %w", err)
+	}
+	// all: 前缀的偏好域（新特性 fail fast：拼错的域名不该静默退化成"自动"）。
+	switch c.Pool.PreferRealm {
+	case "", "cn", "global":
+	default:
+		return fmt.Errorf(`pool.prefer_realm: 取值 %q 无效（可选 "" / "cn" / "global"）`, c.Pool.PreferRealm)
 	}
 	// 快过期窗口：空 = 禁用（ExpiringSoonDur 0）；非空必须可解析（拼写错误 fail fast）。
 	if c.Pool.ExpiringSoon != "" {

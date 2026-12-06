@@ -662,6 +662,8 @@ func (h *Handler) modelList() []map[string]any {
 			out = append(out, entry)
 		}
 	}
+	// 两域同名的模型再补一条 all: 条目（网关统一决策，见 model_alias.go）。
+	out = allRealmModels(out, hidden)
 	disambiguatePromoNames(out)
 	return out
 }
@@ -832,7 +834,16 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// realm 前缀解析（D6）：model 名可能带 "[realm:]" 前缀。剥出 realm + bareModel，
 	// bareModel 用于选号/粘性/出站 body 重写（前缀是网关侧路由协议，上游只认裸名）。
 	// 裸名 → ("cn", 原串)，CN 现状零回归。
-	realm, bareModel, realmExplicit := resolveModelDetail(peek.Model)
+	realm, bareModel, realmExplicit, anyRealm := resolveModelDetailAll(peek.Model)
+	// "all:" 前缀（网关统一决策）：先按两域此刻能服务该模型的账号数与可动用余额
+	// 挑一个具体域，之后选号/粘性/计费/模型级负缓存全都用这个具体域。
+	// 决策域随后选不出号时允许换到另一域（crossRealm），否则单域抖动就会让 all:
+	// 变成「看起来有、实际打不通」的死型号。
+	crossRealm := false
+	if anyRealm {
+		realm = h.cfg.Pool.PickRealmForModel(bareModel, h.cfg.GlobalEnabled)
+		crossRealm = true
+	}
 	modelRate := ""
 	if h.cfg.Upstream != nil {
 		modelRate = h.cfg.Upstream.ModelRate(realm, bareModel)
@@ -841,7 +852,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 语义 = 「裸名不绑定单一域」：首选域（裸名默认 cn）选不到可用号（账号级冷却/熔断/
 	// 在途占满，或该域账号对这个模型 11102 后进入模型级负缓存）时，改用另一域再选一次；
 	// 显式 cn:/global: 前缀保持原语义，永不回退。
-	crossRealm := !realmExplicit && h.cfg.Pool.CrossDomainFallback()
+	// "all:" 是显式前缀但域由网关决定，语义上等价于「一定允许换域」，上面已置 true。
+	if !anyRealm {
+		crossRealm = !realmExplicit && h.cfg.Pool.CrossDomainFallback()
+	}
 
 	// 请求级统计：出口即打一行表格日志（任何路径都会走到）。
 	st := newChatStat(time.Now(), body, peek.Stream)
@@ -859,7 +873,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	// models.hidden 黑名单：点名调用直接拒绝，不打上游、不占选号。
 	// 与 /v1/models 的列表过滤对称（只藏列表不够，知道名字仍可硬调）。
-	if _, hide := h.loadLive().HiddenModels[realm+":"+bareModel]; hide {
+	if hidden := h.loadLive().HiddenModels; modelHidden(hidden, realm, bareModel, anyRealm) {
 		writeOpenAIErrorHint(w, http.StatusBadRequest, "model_unavailable",
 			"model is hidden by gateway configuration, try another model", "")
 		st.status = http.StatusBadRequest

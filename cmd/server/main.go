@@ -46,7 +46,7 @@ import (
 // 1.14.1-panel = 吸收上游停更后与报告者 fork（misakano7545）的新修复：11134 供应商
 // 过载不再误罚账号、请求级错误不再解绑会话粘性、SSE 断流补截断终态与粘帧拆分、
 // 企业版账号不再空跑成长任务、快过期加权保底等。
-const appVersion = "1.14.8-panel"
+const appVersion = "1.14.9-panel"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -187,6 +187,7 @@ func run() error {
 	p.SetPreferExpiring(cfg.Pool.PreferExpiring)
 	p.SetExpiringSoonWindow(cfg.ExpiringSoonDur)                                                                           // 快过期紧迫度梯度窗口（issue #160）
 	p.SetCrossDomainFallback(cfg.Pool.CrossDomainFallback)                                                                 // 裸名跨域回退（issue #135，默认关闭）
+	p.SetPreferRealm(cfg.Pool.PreferRealm)                                                                                 // "all:" 偏好域（"" = 自动按可用号数与余额挑）
 	p.SetBurnGuard(cfg.Pool.BurnGuardLimit, cfg.BurnGuardWindowDur, cfg.BurnGuardCooldownDur, cfg.BurnGuardCooldownMaxDur) // 积分燃尽熔断（issue #229，默认 0 = 关闭）
 	_ = p.SetScheduling(cfg.Pool.Strategy, cfg.Pool.AccountOrder)
 
@@ -752,6 +753,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	p.SetPreferExpiring(newCfg.Pool.PreferExpiring)
 	p.SetExpiringSoonWindow(newCfg.ExpiringSoonDur)                                                                                    // 快过期紧迫度梯度窗口热生效（issue #160）
 	p.SetCrossDomainFallback(newCfg.Pool.CrossDomainFallback)                                                                          // 裸名跨域回退热生效（issue #135）
+	p.SetPreferRealm(newCfg.Pool.PreferRealm)                                                                                          // "all:" 偏好域热生效（空 = 自动）
 	p.SetBurnGuard(newCfg.Pool.BurnGuardLimit, newCfg.BurnGuardWindowDur, newCfg.BurnGuardCooldownDur, newCfg.BurnGuardCooldownMaxDur) // 积分燃尽熔断热生效（issue #229）
 	_ = p.SetScheduling(newCfg.Pool.Strategy, newCfg.Pool.AccountOrder)
 	sch.SetExpiringSoonWindow(newCfg.ExpiringSoonDur)
